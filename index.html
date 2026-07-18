@@ -1,702 +1,364 @@
-```html
 <!DOCTYPE html>
-<html lang="vi">
+<html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Neon Particle Heart</title>
-  <style>
-    * {
-      margin: 0;
-      padding: 0;
-      box-sizing: border-box;
-    }
-
-    html,
-    body {
-      width: 100%;
-      height: 100%;
-      overflow: hidden;
-      background: #000;
-    }
-
-    canvas {
-      position: fixed;
-      inset: 0;
-      width: 100vw;
-      height: 100vh;
-      display: block;
-      background: #000;
-      transform: translateZ(0);
-      will-change: transform;
-      backface-visibility: hidden;
-    }
-  </style>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cinematic Morphing Heart - Balanced Edition</title>
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #000;
+        }
+        canvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+            will-change: transform;
+        }
+    </style>
 </head>
-<body>
-<canvas id="heartCanvas"></canvas>
-
-<script>
-(() => {
-  "use strict";
-
-  const CONFIG = {
-    PARTICLES: 2600,
-    DUST: 260,
-    FPS: 24,
-
-    INTRO_TIME: 1700,
-    GATHER_TIME: 5200,
-
-    HEART_SCALE: 0.0265,
-    BASE_SIZE: 1.15,
-    SIZE_RANDOM: 2.45,
-
-    FORCE: 0.025,
-    FRICTION: 0.89,
-    SWIRL: 0.016,
-    FLOAT: 0.82,
-
-    BEAM_ALPHA: 0.22,
-    BEAM_WIDTH: 0.055,
-    BACK_GLOW_ALPHA: 0.055
-  };
-
-  const canvas = document.getElementById("heartCanvas");
-
-  const gl = canvas.getContext("webgl", {
-    alpha: false,
-    antialias: false,
-    depth: false,
-    stencil: false,
-    premultipliedAlpha: false,
-    preserveDrawingBuffer: false,
-    powerPreference: "high-performance",
-    desynchronized: true
-  });
-
-  if (!gl) {
-    document.body.innerHTML = "";
-    return;
-  }
-
-  const particleVS = `
-    attribute vec2 a_position;
-    attribute float a_size;
-    attribute vec4 a_color;
-    attribute float a_depth;
-
-    uniform vec2 u_resolution;
-    uniform float u_dpr;
-
-    varying vec4 v_color;
-    varying float v_depth;
-
-    void main() {
-      vec2 zeroToOne = a_position / u_resolution;
-      vec2 clip = zeroToOne * 2.0 - 1.0;
-
-      gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
-      gl_PointSize = a_size * u_dpr;
-      v_color = a_color;
-      v_depth = a_depth;
-    }
-  `;
-
-  const particleFS = `
-    precision mediump float;
-
-    varying vec4 v_color;
-    varying float v_depth;
-
-    void main() {
-      vec2 p = gl_PointCoord - vec2(0.5);
-      float d = length(p);
-
-      float core = smoothstep(0.22, 0.0, d);
-      float glow = smoothstep(0.48, 0.04, d) * 0.55;
-      float halo = smoothstep(0.5, 0.0, d) * 0.18;
-
-      float alpha = (core + glow + halo) * v_color.a;
-      alpha *= mix(0.68, 1.18, v_depth);
-
-      if (alpha < 0.008) discard;
-
-      gl_FragColor = vec4(v_color.rgb, alpha);
-    }
-  `;
-
-  const quadVS = `
-    attribute vec2 a_position;
-    attribute vec4 a_color;
-
-    uniform vec2 u_resolution;
-
-    varying vec4 v_color;
-
-    void main() {
-      vec2 zeroToOne = a_position / u_resolution;
-      vec2 clip = zeroToOne * 2.0 - 1.0;
-
-      gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
-      v_color = a_color;
-    }
-  `;
-
-  const quadFS = `
-    precision mediump float;
-
-    varying vec4 v_color;
-
-    void main() {
-      gl_FragColor = v_color;
-    }
-  `;
-
-  function createShader(type, source) {
-    const shader = gl.createShader(type);
-    gl.shaderSource(shader, source);
-    gl.compileShader(shader);
-
-    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-      console.error(gl.getShaderInfoLog(shader));
-      gl.deleteShader(shader);
-      return null;
-    }
-
-    return shader;
-  }
-
-  function createProgram(vsSource, fsSource) {
-    const vs = createShader(gl.VERTEX_SHADER, vsSource);
-    const fs = createShader(gl.FRAGMENT_SHADER, fsSource);
-
-    const program = gl.createProgram();
-    gl.attachShader(program, vs);
-    gl.attachShader(program, fs);
-    gl.linkProgram(program);
-
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-      console.error(gl.getProgramInfoLog(program));
-      gl.deleteProgram(program);
-      return null;
-    }
-
-    return program;
-  }
-
-  const particleProgram = createProgram(particleVS, particleFS);
-  const quadProgram = createProgram(quadVS, quadFS);
-
-  const particleLoc = {
-    position: gl.getAttribLocation(particleProgram, "a_position"),
-    size: gl.getAttribLocation(particleProgram, "a_size"),
-    color: gl.getAttribLocation(particleProgram, "a_color"),
-    depth: gl.getAttribLocation(particleProgram, "a_depth"),
-    resolution: gl.getUniformLocation(particleProgram, "u_resolution"),
-    dpr: gl.getUniformLocation(particleProgram, "u_dpr")
-  };
-
-  const quadLoc = {
-    position: gl.getAttribLocation(quadProgram, "a_position"),
-    color: gl.getAttribLocation(quadProgram, "a_color"),
-    resolution: gl.getUniformLocation(quadProgram, "u_resolution")
-  };
-
-  const particleBuffer = gl.createBuffer();
-  const quadBuffer = gl.createBuffer();
-
-  const STRIDE = 8;
-  const particleData = new Float32Array((CONFIG.PARTICLES + CONFIG.DUST) * STRIDE);
-
-  let width = 0;
-  let height = 0;
-  let dpr = 1;
-  let cx = 0;
-  let cy = 0;
-  let heartScale = 1;
-
-  let startTime = performance.now();
-  let lastFrame = 0;
-
-  const particles = [];
-  const dusts = [];
-
-  function clamp(v, min, max) {
-    return Math.max(min, Math.min(max, v));
-  }
-
-  function ease(t) {
-    return t < 0.5
-      ? 4 * t * t * t
-      : 1 - Math.pow(-2 * t + 2, 3) / 2;
-  }
-
-  function heart(t) {
-    const s = Math.sin(t);
-    const c = Math.cos(t);
-
-    return {
-      x: 16 * s * s * s,
-      y: -(
-        13 * c -
-        5 * Math.cos(2 * t) -
-        2 * Math.cos(3 * t) -
-        Math.cos(4 * t)
-      )
-    };
-  }
-
-  function getBounds() {
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-
-    for (let i = 0; i < 2400; i++) {
-      const p = heart((i / 2400) * Math.PI * 2);
-      minX = Math.min(minX, p.x);
-      maxX = Math.max(maxX, p.x);
-      minY = Math.min(minY, p.y);
-      maxY = Math.max(maxY, p.y);
-    }
-
-    return {
-      cx: (minX + maxX) * 0.5,
-      cy: (minY + maxY) * 0.5
-    };
-  }
-
-  const bounds = getBounds();
-
-  function heartPoint(t, inside) {
-    const p = heart(t);
-
-    let x = p.x - bounds.cx;
-    let y = p.y - bounds.cy;
-
-    if (inside) {
-      const r = Math.pow(Math.random(), 0.50) * 0.92;
-      x *= r;
-      y *= r;
-      x += (Math.random() - 0.5) * 0.24;
-      y += (Math.random() - 0.5) * 0.24;
-    }
-
-    return { x, y };
-  }
-
-  function pickColor() {
-    const colors = [
-      [1.00, 0.08, 0.16],
-      [1.00, 0.12, 0.26],
-      [1.00, 0.22, 0.18],
-      [1.00, 0.06, 0.30],
-      [1.00, 0.30, 0.22],
-      [1.00, 0.16, 0.20]
-    ];
-
-    return colors[(Math.random() * colors.length) | 0];
-  }
-
-  class Particle {
-    constructor(i) {
-      const edgeCount = CONFIG.PARTICLES * 0.48;
-      const inside = i >= edgeCount;
-
-      let t;
-
-      if (inside) {
-        t = Math.random() * Math.PI * 2;
-      } else {
-        t = (i / edgeCount) * Math.PI * 2;
-        t += (Math.random() - 0.5) * 0.022;
-      }
-
-      const target = heartPoint(t, inside);
-
-      this.tx = target.x;
-      this.ty = target.y;
-
-      this.x = Math.random() * width;
-      this.y = Math.random() * height;
-
-      this.vx = (Math.random() - 0.5) * 0.75;
-      this.vy = (Math.random() - 0.5) * 0.75;
-
-      this.depth = Math.pow(Math.random(), 0.72);
-      this.layer = 0.72 + this.depth * 0.55;
-
-      this.size = CONFIG.BASE_SIZE + Math.random() * CONFIG.SIZE_RANDOM;
-      this.size *= 0.72 + this.depth * 0.95;
-
-      this.alpha = 0.28 + Math.random() * 0.56;
-      this.alpha *= 0.72 + this.depth * 0.55;
-
-      this.phase = Math.random() * Math.PI * 2;
-      this.phase2 = Math.random() * Math.PI * 2;
-      this.c = pickColor();
-    }
-
-    scatter() {
-      const a = Math.random() * Math.PI * 2;
-      const r = Math.max(width, height) * (0.20 + Math.random() * 0.62);
-
-      this.x = cx + Math.cos(a) * r * this.layer;
-      this.y = cy + Math.sin(a) * r * this.layer;
-
-      this.vx = (Math.random() - 0.5) * 0.72;
-      this.vy = (Math.random() - 0.5) * 0.72;
-    }
-
-    update(time, gather, beat) {
-      const pulse = 1 + beat * 0.035;
-
-      const parallax = 0.96 + this.depth * 0.07;
-      const floatX = Math.sin(time * 0.00155 + this.phase) * CONFIG.FLOAT * this.layer;
-      const floatY = Math.cos(time * 0.00128 + this.phase2) * CONFIG.FLOAT * this.layer;
-
-      const targetX = cx + this.tx * heartScale * pulse * parallax + floatX;
-      const targetY = cy + this.ty * heartScale * pulse * parallax + floatY;
-
-      if (gather <= 0.001) {
-        this.x += this.vx + Math.cos(time * 0.0003 + this.phase) * 0.13 * this.layer;
-        this.y += this.vy + Math.sin(time * 0.00027 + this.phase2) * 0.13 * this.layer;
-
-        this.vx *= 0.993;
-        this.vy *= 0.993;
-
-        if (this.x < -80) this.x = width + 80;
-        if (this.x > width + 80) this.x = -80;
-        if (this.y < -80) this.y = height + 80;
-        if (this.y > height + 80) this.y = -80;
-
-        return;
-      }
-
-      const dx = targetX - this.x;
-      const dy = targetY - this.y;
-      const dist = Math.sqrt(dx * dx + dy * dy) + 0.0001;
-
-      const force = CONFIG.FORCE * (0.42 + gather * 1.38);
-      const swirl = CONFIG.SWIRL * (1 - gather * 0.78) * this.layer;
-
-      this.vx += dx * force;
-      this.vy += dy * force;
-
-      this.vx += (-dy / dist) * swirl * dist * 0.11;
-      this.vy += (dx / dist) * swirl * dist * 0.11;
-
-      this.vx *= CONFIG.FRICTION;
-      this.vy *= CONFIG.FRICTION;
-
-      this.x += this.vx;
-      this.y += this.vy;
-    }
-
-    write(arr, idx, time, gather, beat) {
-      const shimmer = 0.82 + Math.sin(time * 0.003 + this.phase) * 0.18;
-      const pulseSize = 0.92 + beat * 0.10;
-
-      arr[idx] = this.x;
-      arr[idx + 1] = this.y;
-      arr[idx + 2] = this.size * pulseSize;
-      arr[idx + 3] = this.c[0];
-      arr[idx + 4] = this.c[1];
-      arr[idx + 5] = this.c[2];
-      arr[idx + 6] = clamp(this.alpha * (0.30 + gather * 0.78) * shimmer, 0.03, 0.92);
-      arr[idx + 7] = this.depth;
-    }
-  }
-
-  class Dust {
-    constructor() {
-      this.angle = Math.random() * Math.PI * 2;
-      this.speed = 0.00026 + Math.random() * 0.00052;
-      this.radius = 0.70 + Math.random() * 0.52;
-      this.size = 0.55 + Math.random() * 1.25;
-      this.alpha = 0.08 + Math.random() * 0.25;
-      this.phase = Math.random() * Math.PI * 2;
-      this.side = Math.random() > 0.5 ? 1 : -1;
-      this.depth = Math.random();
-      this.c = pickColor();
-    }
-
-    write(arr, idx, time, gather, beat) {
-      const a = this.angle + time * this.speed * this.side;
-      const p = heart(a);
-
-      const wave = Math.sin(time * 0.00135 + this.phase) * 0.052;
-      const pulse = 1 + beat * 0.03;
-      const r = this.radius + wave;
-      const parallax = 0.98 + this.depth * 0.08;
-
-      arr[idx] = cx + (p.x - bounds.cx) * heartScale * r * pulse * parallax;
-      arr[idx + 1] = cy + (p.y - bounds.cy) * heartScale * r * pulse * parallax;
-      arr[idx + 2] = this.size * (0.85 + this.depth * 0.7);
-      arr[idx + 3] = this.c[0];
-      arr[idx + 4] = this.c[1];
-      arr[idx + 5] = this.c[2];
-      arr[idx + 6] = this.alpha * gather;
-      arr[idx + 7] = this.depth;
-    }
-  }
-
-  function resize() {
-    dpr = Math.min(window.devicePixelRatio || 1, 1.55);
-
-    width = window.innerWidth;
-    height = window.innerHeight;
-
-    canvas.width = Math.floor(width * dpr);
-    canvas.height = Math.floor(height * dpr);
-
-    gl.viewport(0, 0, canvas.width, canvas.height);
-
-    cx = width * 0.5;
-    cy = height * 0.505;
-
-    heartScale = Math.min(width, height) * CONFIG.HEART_SCALE;
-  }
-
-  function init() {
-    resize();
-
-    particles.length = 0;
-    dusts.length = 0;
-
-    for (let i = 0; i < CONFIG.PARTICLES; i++) {
-      const p = new Particle(i);
-      p.scatter();
-      particles.push(p);
-    }
-
-    for (let i = 0; i < CONFIG.DUST; i++) {
-      dusts.push(new Dust());
-    }
-  }
-
-  function drawParticles(count) {
-    gl.useProgram(particleProgram);
-
-    gl.bindBuffer(gl.ARRAY_BUFFER, particleBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, particleData, gl.DYNAMIC_DRAW);
-
-    gl.enableVertexAttribArray(particleLoc.position);
-    gl.vertexAttribPointer(
-      particleLoc.position,
-      2,
-      gl.FLOAT,
-      false,
-      STRIDE * 4,
-      0
-    );
-
-    gl.enableVertexAttribArray(particleLoc.size);
-    gl.vertexAttribPointer(
-      particleLoc.size,
-      1,
-      gl.FLOAT,
-      false,
-      STRIDE * 4,
-      2 * 4
-    );
-
-    gl.enableVertexAttribArray(particleLoc.color);
-    gl.vertexAttribPointer(
-      particleLoc.color,
-      4,
-      gl.FLOAT,
-      false,
-      STRIDE * 4,
-      3 * 4
-    );
-
-    gl.enableVertexAttribArray(particleLoc.depth);
-    gl.vertexAttribPointer(
-      particleLoc.depth,
-      1,
-      gl.FLOAT,
-      false,
-      STRIDE * 4,
-      7 * 4
-    );
-
-    gl.uniform2f(particleLoc.resolution, width, height);
-    gl.uniform1f(particleLoc.dpr, dpr);
-
-    gl.drawArrays(gl.POINTS, 0, count);
-  }
-
-  function pushRect(data, x1, y1, x2, y2, c1, c2, c3, c4) {
-    data.push(
-      x1, y1, c1[0], c1[1], c1[2], c1[3],
-      x2, y1, c2[0], c2[1], c2[2], c2[3],
-      x1, y2, c3[0], c3[1], c3[2], c3[3],
-
-      x1, y2, c3[0], c3[1], c3[2], c3[3],
-      x2, y1, c2[0], c2[1], c2[2], c2[3],
-      x2, y2, c4[0], c4[1], c4[2], c4[3]
-    );
-  }
-
-  function drawGlowAndBeam(gather, beat) {
-    const data = [];
-
-    const glowAlpha = gather * (CONFIG.BACK_GLOW_ALPHA + beat * 0.015);
-    const glowW = heartScale * 18.5;
-    const glowH = heartScale * 21.5;
-
-    pushRect(
-      data,
-      cx - glowW * 0.5,
-      cy - glowH * 0.5,
-      cx + glowW * 0.5,
-      cy + glowH * 0.5,
-      [1.0, 0.0, 0.08, glowAlpha],
-      [0.85, 0.0, 0.04, glowAlpha * 0.75],
-      [0.45, 0.0, 0.02, 0.0],
-      [0.45, 0.0, 0.02, 0.0]
-    );
-
-    if (gather > 0.60) {
-      const v = clamp((gather - 0.60) / 0.40, 0, 1);
-
-      const beamH = heartScale * 25.5;
-      const beamW = heartScale * (CONFIG.BEAM_WIDTH + beat * 0.016);
-
-      const top = cy - beamH * 0.46;
-      const bottom = cy + beamH * 0.46;
-
-      const outerA = CONFIG.BEAM_ALPHA * 0.20 * v * (0.7 + beat * 0.4);
-      const innerA = CONFIG.BEAM_ALPHA * v * (0.72 + beat * 0.45);
-
-      pushRect(
-        data,
-        cx - beamW * 4.2,
-        top,
-        cx + beamW * 4.2,
-        bottom,
-        [1.0, 0.05, 0.12, 0.0],
-        [1.0, 0.05, 0.12, 0.0],
-        [1.0, 0.02, 0.08, 0.0],
-        [1.0, 0.02, 0.08, 0.0]
-      );
-
-      pushRect(
-        data,
-        cx - beamW * 1.6,
-        top + beamH * 0.08,
-        cx + beamW * 1.6,
-        bottom - beamH * 0.08,
-        [1.0, 0.12, 0.16, outerA],
-        [1.0, 0.12, 0.16, outerA],
-        [1.0, 0.02, 0.08, 0.0],
-        [1.0, 0.02, 0.08, 0.0]
-      );
-
-      pushRect(
-        data,
-        cx - beamW * 0.28,
-        top + beamH * 0.13,
-        cx + beamW * 0.28,
-        bottom - beamH * 0.13,
-        [1.0, 0.55, 0.58, innerA],
-        [1.0, 0.55, 0.58, innerA],
-        [1.0, 0.08, 0.14, innerA * 0.12],
-        [1.0, 0.08, 0.14, innerA * 0.12]
-      );
-    }
-
-    gl.useProgram(quadProgram);
-
-    gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.DYNAMIC_DRAW);
-
-    gl.enableVertexAttribArray(quadLoc.position);
-    gl.vertexAttribPointer(
-      quadLoc.position,
-      2,
-      gl.FLOAT,
-      false,
-      6 * 4,
-      0
-    );
-
-    gl.enableVertexAttribArray(quadLoc.color);
-    gl.vertexAttribPointer(
-      quadLoc.color,
-      4,
-      gl.FLOAT,
-      false,
-      6 * 4,
-      2 * 4
-    );
-
-    gl.uniform2f(quadLoc.resolution, width, height);
-    gl.drawArrays(gl.TRIANGLES, 0, data.length / 6);
-  }
-
-  function render(now) {
-    requestAnimationFrame(render);
-
-    if (now - lastFrame < 1000 / CONFIG.FPS) return;
-    lastFrame = now;
-
-    const elapsed = now - startTime;
-    const sec = elapsed / 1000;
-
-    let gather = 0;
-
-    if (sec > CONFIG.INTRO_TIME / 1000) {
-      gather = ease(clamp(
-        (sec - CONFIG.INTRO_TIME / 1000) / (CONFIG.GATHER_TIME / 1000),
-        0,
-        1
-      ));
-    }
-
-    const beat =
-      Math.pow(Math.max(0, Math.sin(now * 0.00225)), 10) * 0.82 +
-      Math.pow(Math.max(0, Math.sin(now * 0.00225 + 0.5)), 18) * 0.24;
-
-    const heartbeat = clamp(beat, 0, 1);
-
-    gl.clearColor(0, 0, 0, 1);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
-
-    drawGlowAndBeam(gather, heartbeat);
-
-    let ptr = 0;
-
-    for (let i = 0; i < particles.length; i++) {
-      particles[i].update(now, gather, heartbeat);
-      particles[i].write(particleData, ptr, now, gather, heartbeat);
-      ptr += STRIDE;
-    }
-
-    for (let i = 0; i < dusts.length; i++) {
-      dusts[i].write(particleData, ptr, now, gather, heartbeat);
-      ptr += STRIDE;
-    }
-
-    drawParticles(CONFIG.PARTICLES + CONFIG.DUST);
-  }
-
-  window.addEventListener("resize", resize, { passive: true });
-
-  init();
-
-  requestAnimationFrame((t) => {
-    startTime = t;
-    lastFrame = 0;
-    render(t);
-  });
-})();
-</script>
+<body style="background: #000;">
+    <canvas id="heartCanvas"></canvas>
+
+    <script>
+        const canvas = document.getElementById('heartCanvas');
+        const ctx = canvas.getContext('2d');
+
+        let width, height;
+        let particles = [];
+        let mouseX = -1000, mouseY = -1000;
+        let dustParticles = [];
+        let fitScale = 1;
+        
+        const PARTICLE_COUNT = 2200; 
+        const DUST_COUNT = 150;
+        const HEART_SCALE = 14; 
+        const COLORS = ['#FF0000', '#FF3366', '#FF6633', '#FF1A1A', '#FFB3B3', '#FF4D4D'];
+
+        let heartPoints = [];
+        let textPointsArray = [];
+        let currentTextIndex = 0;
+        const TEXTS = ["I LOVE U", "MISS U", "BABY", "I LOVE U"];
+        const TEXT_DURATIONS = [3000, 2000, 2000, 2000];
+        
+        let state = 'HEART'; 
+        let stateStartTime = 0;
+        let screenRotation = 0;
+        const DURATION_HEART = 10000; 
+        const DURATION_TEXT = 5000;   
+        const DURATION_MORPH = 2500;  
+
+        function updateOrientation() {
+            const isTouch = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
+            const isLandscape = window.innerWidth > window.innerHeight;
+            // Chỉ xoay trên thiết bị cảm ứng (điện thoại/tablet) khi landscape; desktop giữ thẳng
+            screenRotation = (isTouch && isLandscape) ? -Math.PI / 2 : 0;
+        }
+
+        function resize() {
+            width = window.innerWidth;
+            height = window.innerHeight;
+            canvas.width = width * window.devicePixelRatio;
+            canvas.height = height * window.devicePixelRatio;
+            ctx.scale(window.devicePixelRatio, window.devicePixelRatio);
+            canvas.style.width = width + 'px';
+            canvas.style.height = height + 'px';
+            
+            generateHeartPoints();
+            generateTextPoints();
+            initParticles();
+            updateOrientation();
+            // Tự co giãn để animation vừa vặn trên mọi màn hình (đặc biệt dọc đt)
+            fitScale = Math.min(width, height) / 950;
+            if (fitScale > 1.2) fitScale = 1.2; // giới hạn không phóng quá to trên desktop
+        }
+
+        function generateHeartPoints() {
+            heartPoints = [];
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const t = Math.random() * Math.PI * 2;
+                // Fix: Use Math.sqrt(Math.random()) to push interior particles away from center,
+                // reducing the "clumping" effect in the middle of the heart.
+                const s = i < PARTICLE_COUNT * 0.2 ? 1 : Math.sqrt(Math.random()) * 0.9 + 0.1;
+                const rawX = 16 * Math.pow(Math.sin(t), 3);
+                const rawY = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t));
+                heartPoints.push({ x: rawX * HEART_SCALE * s, y: rawY * HEART_SCALE * s });
+            }
+        }
+
+        function generateTextPoints() {
+            textPointsArray = [];
+            const tempCanvas = document.createElement('canvas');
+            const tempCtx = tempCanvas.getContext('2d');
+            tempCanvas.width = 800;
+            tempCanvas.height = 200;
+
+            for (let t = 0; t < TEXTS.length; t++) {
+                tempCtx.clearRect(0, 0, 800, 200);
+                tempCtx.fillStyle = 'white';
+                tempCtx.font = 'bold 80px Arial';
+                tempCtx.textAlign = 'center';
+                tempCtx.textBaseline = 'middle';
+                tempCtx.fillText(TEXTS[t], 400, 100);
+
+                const imageData = tempCtx.getImageData(0, 0, 800, 200).data;
+                const pixels = [];
+                for (let y = 0; y < 200; y++) {
+                    for (let x = 0; x < 800; x++) {
+                        const alpha = imageData[(y * 800 + x) * 4 + 3];
+                        if (alpha > 128) {
+                            pixels.push({ x: x - 400, y: y - 100 });
+                        }
+                    }
+                }
+
+                const points = [];
+                for (let i = 0; i < PARTICLE_COUNT; i++) {
+                    const p = pixels[Math.floor(Math.random() * pixels.length)];
+                    const scale = 1.2;
+                    points.push({ x: p.x * scale, y: p.y * scale });
+                }
+                textPointsArray.push(points);
+            }
+        }
+
+        class Particle {
+            constructor(index) {
+                this.index = index;
+                this.reset();
+            }
+
+            reset() {
+                this.x = (Math.random() - 0.5) * width * 2.5;
+                this.y = (Math.random() - 0.5) * height * 2.5;
+                this.vx = (Math.random() - 0.5) * 2;
+                this.vy = (Math.random() - 0.5) * 2;
+                this.size = Math.random() * 0.42 + 0.14; // reduced big particle size by 30%
+                this.color = COLORS[Math.floor(Math.random() * COLORS.length)];
+                this.alpha = Math.random() * 0.4 + 0.3;
+                this.phase = Math.random() * Math.PI * 2;
+                this.speed = Math.random() * 0.03 + 0.02;
+            }
+
+            update(time, heartbeatScale, morphProgress) {
+                let targetX, targetY;
+                let currentAlpha = this.alpha;
+
+                const isTextParticle = this.index < PARTICLE_COUNT * 0.75;
+
+                if (state === 'HEART' || state === 'MORPH_TO_HEART') {
+                    const shouldBeText = this.index < PARTICLE_COUNT * 0.15;
+                    if (shouldBeText) {
+                        targetX = textPointsArray[currentTextIndex][this.index].x * heartbeatScale;
+                        targetY = textPointsArray[currentTextIndex][this.index].y * heartbeatScale;
+                        currentAlpha *= 0.35; // More prominent when heart is active
+                    } else {
+                        targetX = heartPoints[this.index].x * heartbeatScale;
+                        targetY = heartPoints[this.index].y * heartbeatScale;
+                    }
+                } else {
+                    if (isTextParticle) {
+                        targetX = textPointsArray[currentTextIndex][this.index].x * heartbeatScale;
+                        targetY = textPointsArray[currentTextIndex][this.index].y * heartbeatScale;
+                    } else {
+                        targetX = heartPoints[this.index].x * heartbeatScale;
+                        targetY = heartPoints[this.index].y * heartbeatScale;
+                        currentAlpha *= 0.2; // More faded when text is active
+                    }
+                }
+
+                if (state === 'MORPH_TO_TEXT' || state === 'MORPH_TO_HEART') {
+                    const hX = heartPoints[this.index].x * heartbeatScale;
+                    const hY = heartPoints[this.index].y * heartbeatScale;
+                    const tX = textPointsArray[currentTextIndex][this.index].x * heartbeatScale;
+                    const tY = textPointsArray[currentTextIndex][this.index].y * heartbeatScale;
+                    
+                    targetX = hX + (tX - hX) * morphProgress;
+                    targetY = hY + (tY - hY) * morphProgress;
+                }
+
+                const dx = targetX - this.x;
+                const dy = targetY - this.y;
+
+                const swirl = Math.sin(time * 0.001 + this.phase) * 0.15;
+                const rotatedDx = dx * Math.cos(swirl) - dy * Math.sin(swirl);
+                const rotatedDy = dx * Math.sin(swirl) + dy * Math.cos(swirl);
+
+                this.x += rotatedDx * this.speed;
+                this.y += rotatedDy * this.speed;
+
+                // Mouse repulsion
+                const mouseDistX = mouseX - (width / 2 + this.x);
+                const mouseDistY = mouseY - (height / 2 + this.y);
+                const mouseDistSq = mouseDistX * mouseDistX + mouseDistY * mouseDistY;
+                if (mouseDistSq < 10000) {
+                    const force = (10000 - mouseDistSq) / 10000;
+                    this.x -= mouseDistX * force * 0.02;
+                    this.y -= mouseDistY * force * 0.02;
+                }
+
+                this.phase += 0.05;
+                this.x += Math.sin(this.phase) * 0.05;
+                this.y += Math.cos(this.phase) * 0.05;
+                this.currentAlpha = currentAlpha;
+            }
+
+            draw(time) {
+                const shimmer = Math.sin(time * 0.021 + this.phase) * 0.1 + 0.9;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.size * shimmer, 0, Math.PI * 2);
+                ctx.fillStyle = this.color;
+                ctx.globalAlpha = this.currentAlpha * shimmer;
+                ctx.fill();
+            }
+        }
+
+        class Dust {
+            constructor() {
+                this.x = Math.random() * width;
+                this.y = Math.random() * height;
+                this.vx = (Math.random() - 0.5) * 0.4;
+                this.vy = (Math.random() - 0.5) * 0.4;
+                this.size = Math.random() * 0.7;
+                this.alpha = Math.random() * 0.2;
+            }
+
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                if (this.x < 0) this.x = width;
+                if (this.x > width) this.x = 0;
+                if (this.y < 0) this.y = height;
+                if (this.y > height) this.y = 0;
+            }
+
+            draw() {
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+                const colors = ['#FFB3B3', '#FFD1D1', '#FFF0F0', '#FFC0CB'];
+                ctx.fillStyle = colors[Math.floor(this.alpha * colors.length)];
+                ctx.globalAlpha = this.alpha;
+                ctx.fill();
+            }
+        }
+
+        function initParticles() {
+            particles = [];
+            dustParticles = [];
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                particles.push(new Particle(i));
+            }
+            for (let i = 0; i < DUST_COUNT; i++) {
+                dustParticles.push(new Dust());
+            }
+        }
+
+        function drawCentralGlow(heartbeatScale) {
+            const glowRadius = HEART_SCALE * 12 * heartbeatScale;
+            const gradient = ctx.createRadialGradient(0, 0, 0, 0, 0, glowRadius);
+            const glowIntensity = 0.05 + (Math.sin(Date.now() * 0.003) * 0.02) * heartbeatScale;
+            
+            gradient.addColorStop(0, `rgba(255, 40, 80, ${glowIntensity})`);
+            gradient.addColorStop(0.6, `rgba(180, 20, 50, ${glowIntensity * 0.2})`);
+            gradient.addColorStop(1, 'rgba(0,0,0,0)');
+            
+            ctx.globalCompositeOperation = 'screen';
+            ctx.fillStyle = gradient;
+            ctx.beginPath();
+            ctx.arc(0, 0, glowRadius, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.globalCompositeOperation = 'lighter';
+        }
+
+        function animate(time) {
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.6)'; // trail fades out within ~2s instead of lingering
+            ctx.fillRect(0, 0, width, height);
+            
+            const now = Date.now();
+            const elapsed = now - stateStartTime;
+
+            let morphProgress = 0;
+
+            if (state === 'HEART' && elapsed > DURATION_HEART) {
+                state = 'MORPH_TO_TEXT';
+                currentTextIndex = 0;
+                stateStartTime = now;
+            } else if (state === 'MORPH_TO_TEXT' && elapsed > DURATION_MORPH) {
+                state = 'TEXT';
+                stateStartTime = now;
+            } else if (state === 'TEXT' && elapsed > TEXT_DURATIONS[currentTextIndex]) {
+                if (currentTextIndex < TEXTS.length - 1) {
+                    currentTextIndex++;
+                    stateStartTime = now; // Move to next text
+                } else {
+                    state = 'MORPH_TO_HEART'; // morph back to heart using last text
+                    stateStartTime = now;
+                }
+            } else if (state === 'MORPH_TO_HEART' && elapsed > DURATION_MORPH) {
+                state = 'HEART';
+                stateStartTime = now;
+            }
+
+            if (state === 'MORPH_TO_TEXT') {
+                morphProgress = elapsed / DURATION_MORPH;
+            } else if (state === 'MORPH_TO_HEART') {
+                morphProgress = 1 - (elapsed / DURATION_MORPH);
+            } else if (state === 'TEXT') {
+                morphProgress = 1;
+            } else {
+                morphProgress = 0;
+            }
+
+            const smoothMorph = 0.5 - Math.cos(morphProgress * Math.PI) * 0.5;
+            const heartbeat = (1 + Math.sin(time * 0.003) * 0.05) * fitScale;
+            
+            ctx.save();
+            ctx.translate(width / 2, height / 2);
+            ctx.rotate(screenRotation);
+            
+            const cover = Math.max(width, height) * 1.5;
+            const bgGlow = ctx.createRadialGradient(0, 0, 0, 0, 0, HEART_SCALE * 25);
+            bgGlow.addColorStop(0, 'rgba(80, 0, 0, 0.12)');
+            bgGlow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+            ctx.fillStyle = bgGlow;
+            ctx.fillRect(-cover, -cover, cover * 2, cover * 2);
+
+            drawCentralGlow(heartbeat);
+            ctx.globalCompositeOperation = 'lighter';
+            
+            ctx.restore();
+            dustParticles.forEach(d => {
+                d.update();
+                d.draw();
+            });
+            ctx.save();
+            ctx.translate(width / 2, height / 2);
+            ctx.rotate(screenRotation);
+
+            particles.forEach(p => {
+                p.update(time, heartbeat, smoothMorph);
+                p.draw(time);
+            });
+            
+            ctx.restore();
+            requestAnimationFrame(animate);
+        }
+
+        window.addEventListener('resize', resize);
+        window.addEventListener('orientationchange', () => {
+            setTimeout(() => { resize(); }, 100);
+        });
+        window.addEventListener('mousemove', (e) => {
+            mouseX = e.clientX;
+            mouseY = e.clientY;
+        });
+        resize();
+        stateStartTime = Date.now();
+        requestAnimationFrame(animate);
+    </script>
 </body>
 </html>
-```
